@@ -28,16 +28,13 @@ The printer connects to the Pi via USB (Mini USB → Micro USB). USB is much fas
 
 ## GPIO Wiring
 
-| GPIO | Pin | Connected to |
-|---|---|---|
-| GPIO14 | Pin 8 | Switch middle leg; other leg → GND (Pin 6) |
-| GPIO15 | Pin 10 | LED anode → 330Ω resistor → GND |
+> **Legacy / not required.** WiFi vs. hotspot mode is now chosen automatically in
+> software (see [deploy.md → Network Modes](deploy.md#network-modes)). The GPIO14
+> switch and GPIO15 LED are no longer used and don't need to be wired — `app/netswitch.py`
+> no longer reads GPIO.
 
-**Switch:** a 2-state switch selects the network mode at boot.
-- Switch **open** (HIGH, internal pull-up) → hotspot mode
-- Switch **closed to GND** (LOW) → home WiFi mode
-
-**LED:** lights up when connected to home WiFi, off in hotspot mode.
+Earlier builds used a 2-state switch on GPIO14 (with a GPIO15 status LED) to pick the
+network mode at boot. That's been replaced by the software selector + watchdog.
 
 ---
 

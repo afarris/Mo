@@ -18,7 +18,7 @@ This started as a Momir Basic printer, but right now it has functionality way be
 - MTGTOP8 scraper to pull top 8 decks in various formats
 - Completely offline at runtime — all images and databases are stored on the pi
 - Dithered images optimised for thermal printing
-- Switch for hotspot/network mode (handy when away from home)
+- Automatic WiFi/hotspot switching in software — no hardware switch (handy when away from home)
 - The scripts always try to pull the first printing of a card
 - Webapp support for bookmarking without an adress bar on mobile devices
 - Double-sided cards get printed as one continuous image
@@ -39,7 +39,7 @@ Mo/
 │   ├── utils.py                  # Card loading/filtering
 │   ├── helpers.py                # Shared helpers
 │   ├── printer.py                # ESC/POS thermal printer driver
-│   ├── netswitch.py              # GPIO switch reader — called by systemd at boot
+│   ├── netswitch.py              # software WiFi mode selector — boot grace + watchdog
 │   ├── run.sh                    # Pi startup script
 │   ├── data/                     # Built by pipeline (gitignored)
 │   │   ├── card_text_index.json

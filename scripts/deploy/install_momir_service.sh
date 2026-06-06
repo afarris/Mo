@@ -3,20 +3,12 @@ set -euo pipefail
 
 # Run this script ON the Raspberry Pi.
 # Installs:
-#   1. momir-netswitch.service  — reads GPIO14 switch at boot, activates WiFi mode,
-#                                 drives GPIO15 LED (on = home LAN, off = hotspot)
+#   1. Software WiFi mode selection (boot grace + watchdog) via install_netwatch.sh —
+#      connects to a saved network if one is in range, else runs the MomirPrinter AP.
 #   2. momir.service            — Flask app (starts after network is up)
 #
-# One-time hardware setup required before running this script:
-#   GPIO14 (pin 8)  → switch middle; other leg → GND (active-low, uses pull-up)
-#   GPIO15 (pin 10) → LED anode via 330Ω resistor → GND
-#
-# GPIO14/15 are the UART TX/RX pins. The script disables UART in /boot/firmware/config.txt
-# (or /boot/config.txt) so those pins are available as plain GPIO.
-#
-# NetworkManager profiles needed (created automatically below if missing):
+# NetworkManager profile created below if missing:
 #   momir-ap   — hotspot (MomirPrinter / prompted at install time), autoconnect=no
-#   momir-home — rename of your existing home WiFi connection
 
 PROJECT_DIR="${PROJECT_DIR:-$HOME/Mo}"
 SERVICE_NAME="${SERVICE_NAME:-momir}"
@@ -43,6 +35,13 @@ if [[ ! -x "$PROJECT_DIR/momir_env/bin/python3" ]]; then
   exit 1
 fi
 
+# ── System libraries Pillow's wheels link against ─────────────────────────────
+# Pi OS Lite doesn't ship these; without them the app crash-loops on startup
+# with e.g. "ImportError: libopenjp2.so.7: cannot open shared object file".
+echo "Installing image libraries Pillow needs (OpenJPEG, LCMS, FreeType, WebP)..."
+sudo apt-get update
+sudo apt-get install -y libopenjp2-7 liblcms2-2 libfreetype6 libwebpdemux2 libwebpmux3
+
 cat > /tmp/${SERVICE_NAME}.service <<EOF
 [Unit]
 Description=MomirPrinter Flask App
@@ -68,24 +67,6 @@ sudo mv /tmp/${SERVICE_NAME}.service "$SERVICE_PATH"
 sudo usermod -aG lp "$USER"
 echo "User $USER added to lp group (USB printer access)"
 
-# ── Disable UART on GPIO14/15 so they can be used as plain GPIO ───────────────
-BOOT_CONFIG=""
-for candidate in /boot/firmware/config.txt /boot/config.txt; do
-  if [[ -f "$candidate" ]]; then
-    BOOT_CONFIG="$candidate"
-    break
-  fi
-done
-
-if [[ -n "$BOOT_CONFIG" ]]; then
-  if grep -q "enable_uart" "$BOOT_CONFIG"; then
-    sudo sed -i 's/^enable_uart=.*/enable_uart=0/' "$BOOT_CONFIG"
-  else
-    echo "enable_uart=0" | sudo tee -a "$BOOT_CONFIG" > /dev/null
-  fi
-  echo "UART disabled in $BOOT_CONFIG (GPIO14/15 now available as plain GPIO)"
-fi
-
 # ── Create momir-ap hotspot profile (autoconnect=no — netswitch handles it) ───
 if ! nmcli connection show momir-ap &>/dev/null; then
   echo "Creating momir-ap hotspot profile..."
@@ -101,28 +82,8 @@ else
   echo "momir-ap profile already exists — autoconnect=no enforced"
 fi
 
-# ── Install netswitch service (runs after NetworkManager, sets WiFi mode via switch) ─
-NETSWITCH_SERVICE="/etc/systemd/system/momir-netswitch.service"
-
-cat > /tmp/momir-netswitch.service <<EOF
-[Unit]
-Description=MomirPrinter network mode switch (GPIO14 → WiFi AP or LAN)
-After=NetworkManager.service
-Wants=NetworkManager.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 $PROJECT_DIR/app/netswitch.py
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo mv /tmp/momir-netswitch.service "$NETSWITCH_SERVICE"
-sudo systemctl daemon-reload
-sudo systemctl enable momir-netswitch
-echo "netswitch service installed"
+# ── Install software WiFi mode selection (boot grace + watchdog + iw) ─────────
+sudo bash "$PROJECT_DIR/scripts/deploy/install_netwatch.sh"
 
 # ── Install and start main momir service ──────────────────────────────────────
 sudo systemctl daemon-reload

@@ -24,6 +24,7 @@ cd ~/Mo
 ```
 
 This installs:
+- system libraries Pillow links against (`libopenjp2-7`, `liblcms2-2`, `libfreetype6`, `libwebpdemux2`, `libwebpmux3`) — without these the app crash-loops with `ImportError: libopenjp2.so.7`
 - `momir-netswitch.service` — reads GPIO14 switch at boot, selects WiFi mode, drives GPIO15 LED
 - `momir.service` — Flask app, starts after network is up, auto-restarts on crash
 
@@ -70,28 +71,37 @@ alias deploy-momir='bash /path/to/Mo/scripts/deploy/deploy_pi.sh'
 
 ## Network Modes
 
-The Pi supports two WiFi modes, selected by a physical GPIO14 switch at boot:
+WiFi mode is chosen **in software** — no hardware switch. On boot the Pi runs the
+`MomirPrinter` AP for ~30s (a grace window to grab it for recovery), then a watchdog
+(`momir-netwatch.timer`, every 60s) keeps it on the best available saved network:
 
-| Switch | Mode | LED (GPIO15) |
-|---|---|---|
-| Open | Hotspot (SSID: `MomirPrinter`) | Off |
-| Closed → GND | Home WiFi (`momir-home` profile) | On |
+- On a saved network that's in range → stay connected (never scans or bounces it).
+- In AP mode **with a client connected** → hold the AP, no scan (so the connected user
+  isn't interrupted — connecting during the boot grace window keeps the AP up as long as
+  you stay on it).
+- In AP mode with no clients, or disconnected → scan; join a saved network if one is in
+  range, else run the `MomirPrinter` AP.
 
-### Manual network switch (run on Pi)
+If home WiFi disappears the Pi falls back to the AP; when it returns, it rejoins.
+
+### Manage saved networks (run on Pi)
 
 ```bash
-./scripts/deploy/switch_pi_network_mode.sh home
-./scripts/deploy/switch_pi_network_mode.sh ap
+scripts/deploy/wifi.sh list                      # saved networks + current connection
+sudo scripts/deploy/wifi.sh add "<SSID>" "<pw>"  # save & connect to a network
+sudo scripts/deploy/wifi.sh forget "<name>"      # remove a bad/stale network (never momir-ap)
 ```
 
-Requires NetworkManager profiles `momir-home` and `momir-ap` to be configured.
+### Recovery
 
-### Auto switch at boot
+If it joins a network where `mo.local` won't resolve, use the boot grace window:
+power-cycle, join the `MomirPrinter` hotspot within ~30s, then `ssh afarris@10.42.0.1`
+and fix it with `wifi.sh forget`/`add`. Staying connected to the hotspot holds it open.
 
-`momir-netswitch.service` calls `app/netswitch.py` on boot.
-GPIO wiring:
-- GPIO14 (pin 8) → switch middle; other leg → GND
-- GPIO15 (pin 10) → LED anode via 330Ω → GND
+### Install / update
+
+`scripts/deploy/install_netwatch.sh` (run with `sudo`, or via `install_momir_service.sh`)
+installs `iw` plus the boot-grace and watchdog systemd units.
 
 ---
 

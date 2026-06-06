@@ -1,180 +1,182 @@
 #!/usr/bin/env python3
-"""
-Network mode switch for MomirPrinter.
-Reads GPIO14 at boot to choose between hotspot (AP) and home LAN mode.
-Controls GPIO15 LED: ON = home LAN, OFF = hotspot.
+"""Software WiFi mode selection for MomirPrinter — no hardware switch.
 
-Wiring:
-  GPIO14 (pin 8)  — switch middle (common)
-  Any GND pin     — switch leg (other leg unconnected)
-  GPIO15 (pin 10) — LED anode via ~330Ω resistor → GND
+Run as root by systemd:
+  netswitch.py --boot     boot grace: bring up the MomirPrinter AP (held ~60s by the timer)
+  netswitch.py            watchdog: connect to the best available saved network, else AP
+  netswitch.py --dry-run  print the decision and change nothing (safe to run as any user)
 
-  Switch OPEN  (GPIO14 pulled HIGH via internal pull-up) → hotspot mode, LED off
-  Switch CLOSED (GPIO14 pulled to GND)                   → home LAN mode, LED on
-
-NetworkManager connection names:
-  Hotspot : momir-ap
-  Home LAN: detected dynamically (any wifi profile that isn't momir-ap)
+Watchdog decision:
+  - already on a saved STA connection -> do nothing, NO scan
+  - in AP mode with >=1 connected client -> hold AP, NO scan (don't disrupt the user)
+  - AP with no clients, or disconnected -> scan; join a saved network if its SSID is
+    in range, else ensure the AP is up
+Bringing a STA connection up automatically drops the AP (single radio) and vice-versa.
 """
 
-import glob
+import argparse
 import subprocess
 import sys
 import time
 
-GPIO_SWITCH = 14
-GPIO_LED    = 15
-
-
-def _gpio_base() -> int:
-    """Return the sysfs base offset for the main GPIO chip (e.g. 512 on Pi OS Bookworm)."""
-    chips = glob.glob('/sys/class/gpio/gpiochip*')
-    if not chips:
-        return 0
-    best, best_ngpio = chips[0], 0
-    for chip in chips:
-        try:
-            ngpio = int(open(chip + '/ngpio').read())
-            if ngpio > best_ngpio:
-                best, best_ngpio = chip, ngpio
-        except OSError:
-            pass
-    try:
-        return int(open(best + '/base').read())
-    except OSError:
-        return 0
-
-
-GPIO_BASE = _gpio_base()
-
 AP_CONN = 'momir-ap'
+WIFI_TYPES = ('802-11-wireless', 'wifi')
+
+# How long (seconds) to hold the boot-time AP grace window before the watchdog
+# may switch away.
+GRACE_SECONDS = 60
 
 
-def find_home_conn() -> str:
-    """Return the name of the home WiFi connection (any wifi profile that isn't momir-ap)."""
-    result = subprocess.run(
-        ['nmcli', '-t', '-f', 'NAME,TYPE', 'connection', 'show'],
-        capture_output=True, text=True
-    )
-    for line in result.stdout.splitlines():
-        name, _, conn_type = line.partition(':')
-        if conn_type.strip() in ('wifi', '802-11-wireless') and name.strip() != AP_CONN:
-            return name.strip()
+def uptime():
+    try:
+        with open('/proc/uptime') as f:
+            return float(f.read().split()[0])
+    except OSError:
+        return float('inf')
+
+
+def nmcli(*args):
+    return subprocess.run(['nmcli', *args], capture_output=True, text=True)
+
+
+def _terse_rows(out):
+    """Parse `nmcli -t` output into field lists, honoring ':' escaped as '\\:'."""
+    for line in out.splitlines():
+        if not line:
+            continue
+        fields, buf, i = [], '', 0
+        while i < len(line):
+            c = line[i]
+            if c == '\\' and i + 1 < len(line):
+                buf += line[i + 1]
+                i += 2
+            elif c == ':':
+                fields.append(buf)
+                buf = ''
+                i += 1
+            else:
+                buf += c
+                i += 1
+        fields.append(buf)
+        yield fields
+
+
+def active_wlan_conn():
+    """Name of the connection active on wlan0, or None."""
+    r = nmcli('-t', '-f', 'DEVICE,STATE,CONNECTION', 'device', 'status')
+    for f in _terse_rows(r.stdout):
+        if len(f) >= 3 and f[0] == 'wlan0':
+            return f[2] or None
     return None
 
 
-def _sysfs_pin(bcm_pin: int) -> int:
-    """Translate BCM GPIO number to sysfs pin number (adds chip base offset)."""
-    return GPIO_BASE + bcm_pin
+def saved_wifi_profiles():
+    """[(name, ssid)] for saved wifi profiles, excluding the AP."""
+    r = nmcli('-t', '-f', 'NAME,TYPE', 'connection', 'show')
+    out = []
+    for f in _terse_rows(r.stdout):
+        if len(f) < 2 or f[1] not in WIFI_TYPES or f[0] == AP_CONN:
+            continue
+        name = f[0]
+        s = nmcli('-t', '-f', '802-11-wireless.ssid', 'connection', 'show', name)
+        ssid = ''
+        for sf in _terse_rows(s.stdout):
+            if len(sf) >= 2 and sf[0] == '802-11-wireless.ssid':
+                ssid = sf[1]
+        out.append((name, ssid))
+    return out
 
 
-def gpio_export(bcm_pin, direction):
-    pin = _sysfs_pin(bcm_pin)
-    with open('/sys/class/gpio/export', 'w') as f:
-        f.write(str(pin))
-    # wait a moment for the sysfs entry to appear
-    time.sleep(0.05)
-    with open(f'/sys/class/gpio/gpio{pin}/direction', 'w') as f:
-        f.write(direction)
+def available_ssids():
+    r = nmcli('-t', '-f', 'SSID', 'device', 'wifi', 'list', '--rescan', 'yes')
+    return {f[0] for f in _terse_rows(r.stdout) if f and f[0]}
 
 
-def gpio_unexport(bcm_pin):
-    pin = _sysfs_pin(bcm_pin)
+def ap_client_count():
+    """Stations associated with the AP on wlan0. 0 if iw is unavailable (recoverable)."""
     try:
-        with open('/sys/class/gpio/unexport', 'w') as f:
-            f.write(str(pin))
-    except OSError:
-        pass
+        r = subprocess.run(['iw', 'dev', 'wlan0', 'station', 'dump'],
+                           capture_output=True, text=True)
+    except FileNotFoundError:
+        print('[netswitch] iw not installed — assuming 0 AP clients', file=sys.stderr, flush=True)
+        return 0
+    if r.returncode != 0:
+        return 0
+    return sum(1 for ln in r.stdout.splitlines() if ln.startswith('Station'))
 
 
-def gpio_read(bcm_pin) -> int:
-    pin = _sysfs_pin(bcm_pin)
-    with open(f'/sys/class/gpio/gpio{pin}/value') as f:
-        return int(f.read().strip())
+def bring_up(conn, dry_run):
+    print(f'[netswitch] -> activate {conn}', flush=True)
+    if dry_run:
+        return
+    res = nmcli('connection', 'up', conn)
+    if res.returncode != 0:
+        print(f'[netswitch] nmcli up {conn} failed: {res.stderr.strip()}',
+              file=sys.stderr, flush=True)
 
 
-def gpio_write(bcm_pin, value: int):
-    pin = _sysfs_pin(bcm_pin)
-    with open(f'/sys/class/gpio/gpio{pin}/value', 'w') as f:
-        f.write(str(value))
+def boot_grace(dry_run):
+    print(f'[netswitch] boot grace -> AP mode (held ~{GRACE_SECONDS}s)', flush=True)
+    if dry_run:
+        return
+    # Win the race against NetworkManager autoconnecting home on wlan0: free the
+    # radio (which also inhibits autoconnect) then bring up the AP, with retries.
+    for attempt in range(1, 6):
+        nmcli('device', 'disconnect', 'wlan0')
+        res = nmcli('connection', 'up', AP_CONN)
+        if res.returncode == 0:
+            print(f'[netswitch] AP up (attempt {attempt})', flush=True)
+            return
+        print(f'[netswitch] AP up attempt {attempt} failed: {res.stderr.strip()}', flush=True)
+        time.sleep(2)
+    print('[netswitch] boot grace: could not bring up AP', file=sys.stderr, flush=True)
 
 
-def nmcli_up(conn_name):
-    result = subprocess.run(
-        ['nmcli', 'connection', 'up', conn_name],
-        capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        print(f'[netswitch] nmcli error: {result.stderr.strip()}', file=sys.stderr)
-        return False
-    return True
+def watchdog(dry_run):
+    up = uptime()
+    if up < GRACE_SECONDS:
+        print(f'[netswitch] boot grace window ({up:.0f}s < {GRACE_SECONDS}s) -> no action', flush=True)
+        return
+    active = active_wlan_conn()
+    saved = saved_wifi_profiles()
+    saved_names = {n for n, _ in saved}
 
+    # Healthy on a saved network: leave it alone, don't scan/bounce it.
+    if active and active != AP_CONN and active in saved_names:
+        print(f'[netswitch] on saved STA {active} -> no action (no scan)', flush=True)
+        return
 
-def enable_pull_up(bcm_pin):
-    """Use pinctrl to enable the internal pull-up resistor on a GPIO input pin."""
-    result = subprocess.run(
-        ['pinctrl', 'set', str(bcm_pin), 'ip', 'pu'],
-        capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        print(f'[netswitch] pinctrl failed: {result.stderr.strip()}', file=sys.stderr)
+    # In AP mode with someone connected: hold AP, don't scan (would blip them).
+    if active == AP_CONN:
+        clients = ap_client_count()
+        if clients > 0:
+            print(f'[netswitch] AP has {clients} client(s) -> hold AP (no scan)', flush=True)
+            return
+
+    # AP with no clients, or disconnected: scan and decide.
+    avail = available_ssids()
+    reachable = [n for n, ssid in saved if ssid and ssid in avail]
+    print(f'[netswitch] active={active} saved={sorted(saved_names)} reachable={reachable}', flush=True)
+    if reachable:
+        if active != reachable[0]:
+            bring_up(reachable[0], dry_run)
+        else:
+            print(f'[netswitch] already on {active} -> no action', flush=True)
+    elif active != AP_CONN:
+        bring_up(AP_CONN, dry_run)
     else:
-        print(f'[netswitch] Pull-up enabled on GPIO{bcm_pin}')
+        print('[netswitch] no saved network in range -> stay in AP', flush=True)
 
 
 def main():
-    # Export switch pin as input
-    try:
-        gpio_export(GPIO_SWITCH, 'in')
-    except OSError:
-        pass
-
-    # Export LED pin as output
-    try:
-        gpio_export(GPIO_LED, 'out')
-    except OSError:
-        pass
-
-    # Enable internal pull-up — sysfs 'in' direction doesn't do this automatically
-    enable_pull_up(GPIO_SWITCH)
-
-    # Brief settle time for pull-up to stabilise
-    time.sleep(0.1)
-
-    try:
-        switch_value = gpio_read(GPIO_SWITCH)
-    except OSError as e:
-        print(f'[netswitch] Cannot read GPIO{GPIO_SWITCH}: {e} — defaulting to hotspot mode', file=sys.stderr)
-        nmcli_up(AP_CONN)
-        return
-
-    # Switch closed (to GND) → LOW → home LAN
-    if switch_value == 0:
-        home = find_home_conn()
-        if not home:
-            print('[netswitch] No home WiFi profile found — staying in hotspot mode', file=sys.stderr)
-            try:
-                gpio_write(GPIO_LED, 0)
-            except OSError:
-                pass
-            nmcli_up(AP_CONN)
-        else:
-            print(f'[netswitch] Switch CLOSED → home LAN mode ({home})')
-            try:
-                gpio_write(GPIO_LED, 1)  # LED on
-            except OSError:
-                pass
-            nmcli_up(home)
+    ap = argparse.ArgumentParser(description='Software WiFi mode selection')
+    ap.add_argument('--boot', action='store_true', help='Boot grace: bring up the AP')
+    ap.add_argument('--dry-run', action='store_true', help='Print the decision, change nothing')
+    args = ap.parse_args()
+    if args.boot:
+        boot_grace(args.dry_run)
     else:
-        print('[netswitch] Switch OPEN → hotspot mode')
-        try:
-            gpio_write(GPIO_LED, 0)  # LED off
-        except OSError:
-            pass
-        nmcli_up(AP_CONN)
-
-    # Leave LED state set; clean up switch pin
-    gpio_unexport(GPIO_SWITCH)
+        watchdog(args.dry_run)
 
 
 if __name__ == '__main__':

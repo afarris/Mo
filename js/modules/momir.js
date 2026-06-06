@@ -93,7 +93,10 @@ Object.assign(Mo.prototype, {
     },
 
     showLoading(show) {
-        document.getElementById('loadingState').style.display = show ? 'flex' : 'none';
+        // Shared spinner lives in the Momir window; absent on stripped pages
+        // (mini.html), so guard it — token/card flows call this too.
+        const el = document.getElementById('loadingState');
+        if (el) el.style.display = show ? 'flex' : 'none';
     },
 
     showError(message) {

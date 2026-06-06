@@ -53,16 +53,22 @@ export class Mo {
 
     setupEventListeners() {
         document.addEventListener('keydown', (e) => this.handleKeyboard(e));
-        this.setupMomirListeners();
+        // Tokens + card search are on every page; the rest only wire up when
+        // their window is present, so stripped pages (mini.html) don't crash
+        // on missing DOM.
         this.setupTokenListeners();
         this.setupCardSearchListeners();
-        this.setupStonehewerListeners();
-        this.setupJhoiraListeners();
-        this.setupDecklistListeners();
-        this.setupTop8Listeners();
+        if (document.querySelector('.momir-window')) this.setupMomirListeners();
+        if (document.querySelector('.stonehewer-window')) this.setupStonehewerListeners();
+        if (document.querySelector('.jhoira-window')) this.setupJhoiraListeners();
+        if (document.querySelector('.decklist-window')) this.setupDecklistListeners();
+        if (document.querySelector('.top8-window')) this.setupTop8Listeners();
     }
 
     handleKeyboard(e) {
+        // The number/Enter keys drive the Momir numpad — only active when that
+        // window exists.
+        if (!document.querySelector('.momir-window')) return;
         if (e.key >= '0' && e.key <= '9') {
             this.appendCMCDigit(e.key);
         }

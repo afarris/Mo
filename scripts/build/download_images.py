@@ -21,11 +21,22 @@ import os
 import sys
 import argparse
 from pathlib import Path
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 # Scryfall API settings
 SCRYFALL_COLLECTION_URL = 'https://api.scryfall.com/cards/collection'
 BATCH_SIZE = 70  # Scryfall's limit per request
 DELAY_BETWEEN_BATCHES = 0.5  # seconds
+
+# Shared HTTP session with retry/backoff on transient errors and Scryfall rate
+# limits (429), so a flaky network or throttling during a full build doesn't
+# silently drop cards into the failed count.
+_session = requests.Session()
+_retry = Retry(total=3, backoff_factor=0.5,
+               status_forcelist=[429, 500, 502, 503, 504],
+               allowed_methods=['GET', 'POST'])
+_session.mount('https://', HTTPAdapter(max_retries=_retry))
 
 # Default input files per card type (relative to project root)
 TYPE_INPUT_FILES = {
@@ -129,7 +140,7 @@ def download_images(creatures_file=None, filter_cmc=None, card_type='creature'):
         # Make API request
         try:
             print(f"Batch {batch_num // BATCH_SIZE + 1} ({batch_num + 1}-{batch_end} of {len(creatures)})...", end=' ', flush=True)
-            response = requests.post(
+            response = _session.post(
                 SCRYFALL_COLLECTION_URL,
                 json=payload,
                 timeout=10
@@ -176,7 +187,7 @@ def download_images(creatures_file=None, filter_cmc=None, card_type='creature'):
 
                         face_images = []
                         for url in face_urls:
-                            r = requests.get(url, timeout=10)
+                            r = _session.get(url, timeout=10)
                             r.raise_for_status()
                             face_images.append(Image.open(io.BytesIO(r.content)).convert('RGB'))
 

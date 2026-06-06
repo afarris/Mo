@@ -40,10 +40,70 @@ def get_image_url(card, size=IMAGE_SIZE):
     return None
 
 
+def _face_image_url(obj, size=IMAGE_SIZE):
+    uris = obj.get('image_uris') or {}
+    return uris.get(size) or uris.get('normal') or uris.get('large') or uris.get('small')
+
+
+def _make_entry(entry_id, oracle_id, name, type_line, image_url, colors, power, toughness, keywords, oracle_text):
+    keywords = keywords or []
+    return {
+        'id': entry_id,
+        'oracle_id': oracle_id,
+        'name': name or 'Unknown Token',
+        'type_line': type_line or 'Token',
+        'image_url': image_url,
+        'search_text': _normalize(f"{name} {type_line} {' '.join(keywords)}"),
+        'colors': colors or [],
+        'power': power or '',
+        'toughness': toughness or '',
+        'keywords': keywords,
+        'oracle_text': oracle_text or '',
+    }
+
+
+def card_entries(card, oracle_id):
+    """Return token entries for a Scryfall card.
+
+    Double-faced tokens are split into one independent token per face (each with
+    its own face image and id <card_id>__<i>) — "double-faced" is a paper concept
+    irrelevant to this printer, and some tokens exist only as a DFC back face.
+    """
+    faces = card.get('card_faces') or []
+    # Split any multi-faced token into one token per face: double_faced_token has
+    # a separate image per side; flip tokens (e.g. WOE Roles) share one combined
+    # image. Use the face image when present, else the card's combined image.
+    if len(faces) >= 2:
+        out = []
+        for i, f in enumerate(faces):
+            img = _face_image_url(f) or get_image_url(card)
+            if not img:
+                continue
+            out.append(_make_entry(
+                f"{card.get('id')}__{i}", oracle_id,
+                f.get('name'), f.get('type_line'), img,
+                f.get('colors') or card.get('colors', []),
+                f.get('power', ''), f.get('toughness', ''),
+                f.get('keywords') or card.get('keywords', []), f.get('oracle_text', ''),
+            ))
+        if out:
+            return out
+
+    img = get_image_url(card)
+    if not img:
+        return []
+    return [_make_entry(
+        card.get('id'), oracle_id,
+        card.get('name'), card.get('type_line'), img,
+        card.get('colors', []), card.get('power', ''), card.get('toughness', ''),
+        card.get('keywords', []), card.get('oracle_text', ''),
+    )]
+
+
 def fetch_tokens():
     """Fetch all token printings from Scryfall, then pick the first printing for each oracle_id."""
     params = {
-        'q': 'type:token lang:en -promo',  # Only English, exclude promos
+        'q': '(type:token or type:emblem) lang:en -promo',  # tokens + emblems, English, no promos
         'unique': 'prints',  # Get all printings
         'order': 'released', # Oldest first
     }
@@ -72,27 +132,8 @@ def fetch_tokens():
         # Sort by released_at (oldest first), fallback to empty string if missing
         cards_sorted = sorted(cards, key=lambda c: c.get('released_at') or '')
         for card in cards_sorted:
-            image_url = get_image_url(card)
-            if not image_url:
-                continue
-            keywords = card.get('keywords', [])
-            name = card.get('name', 'Unknown Token')
-            type_line = card.get('type_line', 'Token')
-            search_text = _normalize(f"{name} {type_line} {' '.join(keywords)}")
-            tokens.append({
-                'id': card.get('id'),
-                'oracle_id': oracle_id,
-                'name': name,
-                'type_line': type_line,
-                'image_url': image_url,
-                'search_text': search_text,
-                'colors': card.get('colors', []),
-                'power': card.get('power', ''),
-                'toughness': card.get('toughness', ''),
-                'keywords': keywords,
-                'oracle_text': card.get('oracle_text', ''),
-            })
-    print(f'   Indexed {len(tokens)} token printings ({len(by_oracle)} unique oracle_ids)')
+            tokens.extend(card_entries(card, oracle_id))
+    print(f'   Indexed {len(tokens)} token/face printings ({len(by_oracle)} unique oracle_ids)')
     return tokens
 
 

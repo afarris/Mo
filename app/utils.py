@@ -121,47 +121,39 @@ def search_tokens(tokens, query, limit=12):
         name = token.get('name', '')
         type_line = token.get('type_line', '')
 
-        if '//' in name:
-            # Dual-faced token: index each face individually so e.g.
-            # "Goblin // City's Blessing" and "Zombie // City's Blessing"
-            # both deduplicate to a single "City's Blessing" result.
-            name_faces = [f.strip() for f in name.split('//')]
-            type_faces = [t.strip() for t in type_line.split('//')] if '//' in type_line else [type_line] * len(name_faces)
+        # Match on the token's full search text (which already covers both faces
+        # of a double-faced token). Always keep the real token — never relabel a
+        # single face, which mismatched the shown name against the token's id and
+        # front-face image (e.g. "Voja // Saproling" showing as "Saproling").
+        haystack = token.get('search_text') or normalize_search_text(
+            f"{name} {type_line}"
+        )
 
-            for i, face_name in enumerate(name_faces):
-                face_type = type_faces[i] if i < len(type_faces) else type_line
-                haystack = normalize_search_text(f"{face_name} {face_type}")
-                if normalized_query not in haystack:
-                    continue
+        if normalized_query not in haystack:
+            continue
 
-                dedupe_key = (
-                    normalize_search_text(face_name),
-                    normalize_search_text(face_type),
-                    tuple(sorted(token.get('colors', []))),
-                    token.get('power', ''),
-                    token.get('toughness', ''),
-                )
-                if dedupe_key not in unique_matches:
-                    face_token = dict(token)
-                    face_token['name'] = face_name
-                    face_token['type_line'] = face_type
-                    unique_matches[dedupe_key] = face_token
-        else:
-            haystack = token.get('search_text') or normalize_search_text(
-                f"{name} {type_line}"
-            )
+        dedupe_key = (
+            normalize_search_text(name),
+            normalize_search_text(type_line),
+            tuple(sorted(token.get('colors', []))),
+            token.get('power', ''),
+            token.get('toughness', ''),
+        )
+        unique_matches.setdefault(dedupe_key, token)
 
-            if normalized_query not in haystack:
-                continue
-
-            dedupe_key = (
-                normalize_search_text(name),
-                normalize_search_text(type_line),
-                tuple(sorted(token.get('colors', []))),
-                token.get('power', ''),
-                token.get('toughness', ''),
-            )
-            unique_matches.setdefault(dedupe_key, token)
+    # Drop sparse-typed duplicates: a token typed just "Token" (e.g. a DFC back
+    # face Scryfall left without a subtype/PT) is redundant when a richer
+    # same-named token exists. Keep it only if it's the sole entry for that name.
+    rich_names = {
+        normalize_search_text(t.get('name', ''))
+        for t in unique_matches.values()
+        if normalize_search_text(t.get('type_line', '')) != 'token'
+    }
+    unique_matches = {
+        k: t for k, t in unique_matches.items()
+        if normalize_search_text(t.get('type_line', '')) != 'token'
+        or normalize_search_text(t.get('name', '')) not in rich_names
+    }
 
     matches = []
     for token in unique_matches.values():

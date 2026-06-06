@@ -14,7 +14,7 @@ OUTPUT_JSON = Path('app/data/token_data.json')
 def fetch_extra_fields():
     """Page through Scryfall token search and collect extra fields keyed by oracle_id."""
     params = {
-        'q': 'type:token',
+        'q': '(type:token or type:emblem)',
         'unique': 'cards',
         'order': 'name',
     }

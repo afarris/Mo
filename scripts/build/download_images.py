@@ -194,12 +194,19 @@ def download_images(creatures_file=None, filter_cmc=None, card_type='creature'):
                         if len(face_images) == 1:
                             face_images[0].save(filepath, 'JPEG', quality=90)
                         else:
-                            # Stitch faces vertically
-                            w = face_images[0].width
-                            total_h = sum(img.height for img in face_images)
-                            stitched = Image.new('RGB', (w, total_h))
-                            y = 0
+                            # Stitch faces vertically, normalizing any differing
+                            # face widths to the widest so the faces line up.
+                            w = max(img.width for img in face_images)
+                            normed = []
                             for img in face_images:
+                                if img.width != w:
+                                    h = int(img.height * (w / img.width))
+                                    img = img.resize((w, h), Image.Resampling.LANCZOS)
+                                normed.append(img)
+                            total_h = sum(img.height for img in normed)
+                            stitched = Image.new('RGB', (w, total_h), 'white')
+                            y = 0
+                            for img in normed:
                                 stitched.paste(img, (0, y))
                                 y += img.height
                             stitched.save(filepath, 'JPEG', quality=90)

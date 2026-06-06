@@ -69,10 +69,11 @@ Downloads into `images/{type}/<cmc>/`.
 ### 4. Dither for thermal printing
 
 ```bash
-# One type:
-python3 scripts/build/dither_for_printer.py images/instant/ images_dithered/instant/
+# All types under images/ → images_dithered/:
+python3 scripts/build/dither_for_printer.py --type all
 
-# Creatures (shorthand defaults still work):
+# One type, or the creature shorthand / explicit dirs (all still work):
+python3 scripts/build/dither_for_printer.py --type instant
 python3 scripts/build/dither_for_printer.py
 ```
 

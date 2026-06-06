@@ -11,6 +11,8 @@ Usage:
   python3 dither_for_printer.py --brightness 30         # stronger lift
   python3 dither_for_printer.py --brightness 0          # no lift
   python3 dither_for_printer.py --force                 # re-dither all (skip cache)
+  python3 dither_for_printer.py --type all              # every card type under images/ → images_dithered/
+  python3 dither_for_printer.py --type instant          # one type under images/ → images_dithered/
   python3 dither_for_printer.py card_images/ card_images_dithered/  # legacy
   python3 dither_for_printer.py images/card_images/ images/card_images_dithered/
 """
@@ -132,18 +134,38 @@ def dither_directory(input_dir, output_dir, brightness_boost=20, force=False):
     return True
 
 
+ALL_TYPES = ['creature', 'instant', 'sorcery', 'artifact',
+             'enchantment', 'land', 'planeswalker', 'battle']
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Dither card images for thermal printing (Floyd-Steinberg)')
     parser.add_argument('input_dir', nargs='?', default='images/creature')
     parser.add_argument('output_dir', nargs='?', default='images_dithered/creature')
+    parser.add_argument('--type', choices=ALL_TYPES + ['all'],
+                        help='Dither a card type (or "all" types) under --input-root/'
+                             '--output-root, instead of the positional dirs.')
+    parser.add_argument('--input-root', default='images',
+                        help='Colour-image root used with --type (default: images)')
+    parser.add_argument('--output-root', default='images_dithered',
+                        help='Dithered-output root used with --type (default: images_dithered)')
     parser.add_argument('--brightness', type=int, default=15,
                         help='Extra brightness boost %% applied AFTER auto-lift (default: 15)')
     parser.add_argument('--force', action='store_true',
                         help='Re-dither even if output file already exists')
     args = parser.parse_args()
 
-    if dither_directory(args.input_dir, args.output_dir, args.brightness, args.force):
-        sys.exit(0)
-    else:
-        sys.exit(1)
+    if args.type:
+        types = ALL_TYPES if args.type == 'all' else [args.type]
+        ok = True
+        for t in types:
+            in_dir = os.path.join(args.input_root, t)
+            if not Path(in_dir).exists():
+                print(f"skip {t}: {in_dir} not found")
+                continue
+            out_dir = os.path.join(args.output_root, t)
+            ok = dither_directory(in_dir, out_dir, args.brightness, args.force) and ok
+        sys.exit(0 if ok else 1)
+
+    sys.exit(0 if dither_directory(args.input_dir, args.output_dir, args.brightness, args.force) else 1)
 

@@ -124,12 +124,12 @@ Images land in `images/{type}/<cmc>/`. The app only shows card types that have i
 The thermal printer needs monochrome BMP files. This converts the downloaded JPGs using Floyd-Steinberg dithering.
 
 ```bash
-python3 scripts/build/dither_for_printer.py images/creature/ images_dithered/creature/
+# All card types under images/ → images_dithered/:
+python3 scripts/build/dither_for_printer.py --type all
 
-# Or all types at once:
-for type in creature instant sorcery artifact enchantment land planeswalker; do
-  python3 scripts/build/dither_for_printer.py images/$type/ images_dithered/$type/
-done
+# Or a single type / explicit dirs:
+python3 scripts/build/dither_for_printer.py --type creature
+python3 scripts/build/dither_for_printer.py images/creature/ images_dithered/creature/
 ```
 
 ---
